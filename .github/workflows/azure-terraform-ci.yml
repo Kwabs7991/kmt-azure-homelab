@@ -1,0 +1,125 @@
+name: "Azure Terraform CI pipeline"
+
+#trigger turns ON when...
+on:
+    push:
+        branches: [dev, main, master]
+    pull_request: 
+        branches: [main, master]
+
+jobs:
+    Validation:
+        name: terraform CI Validation 
+        runs-on: ubuntu-latest
+        defaults:
+            run:
+                working-directory: infrastructure-deploy
+
+        steps:
+
+            #Step 1 - Checkout Github code
+            - name: Github Checkout
+              uses: actions/checkout@v4
+
+            #Step 2 - Install Terraform on Runner
+            - name: Setup Terraform
+              uses: hashicorp/setup-terraform@v3 
+              with: 
+                terraform_version: 1.17.x
+
+            #Step 3 - Format the code
+            - name: Format Checker
+              run: terraform fmt -check
+
+            # Step 4 - Initialise the code
+            - name: Initalising Code
+              run: terraform init
+
+            # Step 5 - Initialise the code
+            - name: Initalising Code
+              run: terraform validate
+
+    Security_and_Linting: 
+      name: Security and Linting of code
+      needs: Validation
+      runs-on: ubuntu-latest
+      defaults:
+            run:
+                working-directory: infrastructure-deploy
+        
+      steps:
+
+        # Step 1 - Checkout Github code
+        - name: Github Checkout
+          uses: actions/checkout@v4
+
+        # Step 2 - Setting up tflint
+        - name: setup tflint
+          uses: terraform-linters/setup-tflint@v6
+          with:
+            tflint_version: latest
+
+        # Step 3 - Download the Azure plugins defined in .tflint.hcl. Used to catch cloud specific errors.
+        - name: tflint
+          run: tflint --init
+            
+        # Step 4 - Run a scan on all directories & subdirectories using those plugins
+        - name: tflint
+          run:  tflint --recursive
+
+        # Step 5 - Action which will invoke setup-trivy and install trivy
+        - name: Generate Trivy Vulnerability Report
+          uses: aquasecurity/trivy-action@v0.36.0
+          with:
+            scan-type: config
+            scan-ref: ./infrastructure-deploy
+            severity: HIGH,CRITICAL
+            exit-code: 1
+            format: json
+            output: trivy-report.json
+
+        # Step 6 - Will save and upload the scan report to the workflow run 
+        - name: Upload Vulnerability Scan Results
+          uses: actions/upload-artifact@v4
+          with:
+            name: trivy-report
+            retention-days: 30
+          if: !cancelled()
+
+        # Step 7 - Test the terraform files with Checkov action
+        - name: Test with Checkov
+          id: checkov
+          uses: bridgecrewio/checkov-action@master
+          with:
+            directory: example/examplea
+            framework: terraform
+   
+    plan-and-comment:
+      name: Run Terraform Plan and Post PR Comment
+      runs-on: ubuntu-latest
+
+      steps:
+
+        # Step 1 - Checkout Github code
+        - name: Checkout Repository
+          uses: actions/checkout@v5
+
+        # Step 2 - Setting up Terraform on runner
+        - name: Setup Terraform
+          uses: hashicorp/setup-terraform@v3
+
+        # Step 3 - Initalising terraform on runner
+        - name: Terraform Init
+          run: terraform init
+
+        # Step 4 - Start Terraform Plan process
+        - name: Terraform Plan
+          run: terraform plan -out=tfplan
+
+        # Step 5 - Publishing the terraform plan commands output in the job summary
+        - name: Publish plan to summary
+          run: |
+              echo '## Terraform plan' >> $GITHUB_STEP_SUMMARY
+              echo '```' >> $GITHUB_STEP_SUMMARY
+              terraform show -no-color tfplan >> $GITHUB_STEP_SUMMARY
+              echo '```' >> $GITHUB_STEP_SUMMARY
